@@ -115,6 +115,16 @@ class WmsSession(threading.Thread):
             pass
 
     def _do(self, fut, method, path, body):
+        if method == "WINDOW":
+            try:
+                from . import winhide
+                if body:
+                    self._hidden = winhide.hide(self.page)
+                else:
+                    winhide.show(getattr(self, "_hidden", []))
+                return fut.set_result(True)
+            except Exception as e:  # noqa: BLE001
+                return fut.set_exception(e)
         if method == "DOWNLOAD":
             return self._download(fut, path)
         try:

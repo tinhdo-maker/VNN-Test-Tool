@@ -12,11 +12,14 @@ function doPost(e) {
     let lease = get('lease_', 'null');
     const recent = get('recent_', '{}');
     Object.keys(recent).forEach(k => { if (now - recent[k] > COOL_MS) delete recent[k]; });
-    if (q.action === 'allow') {              // tick/bỏ tick 1 picker
-      const s = new Set(get('allow_', '[]'));
-      q.on ? s.add(q.picker) : s.delete(q.picker);
-      put('allow_', [...s]);
+    const conf = get('conf_', '{}');           // cài đặt dùng chung cho mọi máy trong kho
+    if (q.action === 'conf') Object.assign(conf, q.patch);
+    if (q.action === 'toggle') {
+      const set = new Set(conf[q.field] || []);
+      q.on ? set.add(q.value) : set.delete(q.value);
+      conf[q.field] = [...set];
     }
+    put('conf_', conf);
     if (q.action === 'lease' && (!lease || lease.until < now || lease.id === q.id)) {
       lease = {id: q.id, email: q.email, until: now + LEASE_MS};
       put('lease_', lease);
@@ -26,7 +29,7 @@ function doPost(e) {
     if (q.action === 'log') { log(q); recent[q.picker] = now; }
     put('recent_', recent);
     return out({leader: !!lease && lease.id === q.id && lease.until > now,
-      holder: lease && lease.until > now ? lease.email : '', allow: get('allow_', '[]'),
+      holder: lease && lease.until > now ? lease.email : '', conf: conf,
       recent: Object.keys(recent), since_run: (now - get('run_', '0')) / 1000});
   } finally { lock.releaseLock(); }
 }

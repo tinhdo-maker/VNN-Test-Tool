@@ -13,7 +13,7 @@ from ..core.fetcher import Cache, run_refresh
 from ..core.session import WmsSession
 from ..version import APP_NAME, CURRENT_VERSION
 from .assign_panel import AssignPanel
-from .autoswap_tab import AutoSwapTab
+from .autoswap_dialog import AutoSwapDialog
 from .cot_tab import CotTab
 from .picker_tab import PickerTab
 from .setting_tab import SettingTab
@@ -66,10 +66,16 @@ class MainWindow(QMainWindow):
         self.cot = CotTab(self)
         self.tabs.addTab(_page(self.picker), "Picker Manager")
         self.tabs.addTab(_page(self.cot), "⚡ COT (Intra)")
-        self.swap = AutoSwapTab(self, Job)
-        self.tabs.addTab(_page(self.swap), "Auto Swap")
         self.tabs.addTab(_page(self.setting), "Setting")
         self.setCentralWidget(self.tabs)
+        self.chrome_hidden = False
+        self.swap = AutoSwapDialog(self, Job)
+        gear = QPushButton("⚙")
+        gear.setFixedWidth(40)
+        gear.clicked.connect(self.swap.open_dialog)
+        for w in (self.swap.switch, gear):
+            self.setting.swap_row.addWidget(w)
+        self.setting.swap_row.addStretch()
 
         # Panel Assign (ẩn/hiện bên phải) — phần duy nhất ghi lên WMS
         self.assign = AssignPanel(self)
@@ -108,6 +114,14 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
         QTimer.singleShot(4000, lambda: updater.check(self))
+
+    def set_chrome(self, hide):
+        try:
+            self.session.request("WINDOW", "", hide, timeout=15)
+        except Exception as e:  # noqa: BLE001
+            return QMessageBox.warning(self, "Chrome", str(e))
+        self.chrome_hidden = hide
+        self.swap.chrome.setText("Hiện Chrome" if hide else "Ẩn Chrome")
 
     def toggle_assign(self):
         """Nút "Assign" ở tab Picker Manager: mở/thu panel."""
@@ -199,6 +213,8 @@ class MainWindow(QMainWindow):
     def tick(self):
         s = self.session
         if s.state != "ready":
+            if self.chrome_hidden and s.state in ("login", "need_whs"):
+                self.set_chrome(False)      # cần đăng nhập / chọn kho thì tự hiện lại
             msg = {"starting": "Đang mở Chrome...", "login": "Đăng nhập WMS trong cửa sổ Chrome vừa mở",
                    "need_whs": "Hãy chọn kho trên WMS", "closed": f"Chrome đã đóng — mở lại app. {s.error}"}
             self.picker.set_status(msg.get(s.state, s.state))
@@ -244,7 +260,7 @@ class MainWindow(QMainWindow):
         self.snap = snap
         self.countdown = self.cfg["refresh_min"] * 60
         self.picker.set_snapshot(snap)
-        self.swap.show_pickers(snap)
+        self.swap.fill()
         # Có rule chưa có tên (group mới tạo sau lần Sync trước) -> tự Sync lại 1 lần cho kho này để hiện tên
         if snap.get("unknown_rules") and getattr(self, "_auto_synced", None) != self.whs:
             self._auto_synced = self.whs
