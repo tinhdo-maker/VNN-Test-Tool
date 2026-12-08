@@ -1,0 +1,8 @@
+v0.4.0
+- Phân picker theo "nhóm gần nhất": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.
+- Nút "Picker lệch rule (N)": liệt kê picker gán lệch so với config nhóm, rule thừa (thuộc nhóm nào) và rule thiếu; bấm email để copy.
+- Setting: thêm Export / Import cài đặt (file .json) để đồng bộ nhiều máy; giữ nguyên email đăng nhập + giao diện của máy nhận.
+
+v0.3.0
+- Picker chỉ tính vào nhóm của mình; zone No Picker nền trắng + chữ đỏ; sửa ô tick ở giao diện light;
+  tab Assign đổi format giống Assign Picker Pro; bấm email để copy; thêm icon app.
