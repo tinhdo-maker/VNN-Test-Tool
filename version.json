@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0",
-  "download_url": "https://github.com/tinhdo-maker/Tool-001/releases/download/v1.2.0/OutboundMasterPicking.exe",
-  "sha256": "01d9205fdae52379555f69308fad678a2103fbe5aee0b016eb3212fe88809866",
+  "version": "1.2.1",
+  "download_url": "https://github.com/tinhdo-maker/VNN-Test-Tool/releases/download/v1.2.1/OutboundMasterPicking.exe",
+  "sha256": "83c0d475de658764f37e1c21f32ca4fe3e45997efeace83a9f6a35d06f55a337",
   "changelog": "v0.4.0\n- Phân picker theo \"nhóm gần nhất\": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.\n- Nút \"Picker lệch rule (N)\": liệt kê picker gán lệch so với config nhóm, rule thừa (thuộc nhóm nào) và rule thiếu; bấm email để copy.\n- Setting: thêm Export / Import cài đặt (file .json) để đồng bộ nhiều máy; giữ nguyên email đăng nhập + giao diện của máy nhận.\n\nv0.3.0\n- Picker chỉ tính vào nhóm của mình; zone No Picker nền trắng + chữ đỏ; sửa ô tick ở giao diện light;\n  tab Assign đổi format giống Assign Picker Pro; bấm email để copy; thêm icon app."
 }
