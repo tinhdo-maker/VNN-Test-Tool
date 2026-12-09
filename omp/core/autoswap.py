@@ -55,7 +55,7 @@ def plan(snap, cfg, conf, recent, prev_red):
     moves, red_now, used = [], set(), set(recent)
     factor = cfg["factor"] or 20
     block, no_zones = set(conf.get("no_pickers", [])), set(conf.get("no_zones", []))
-    limit, order = conf.get("max", 3), conf.get("groups", [])
+    limit, order = conf.get("max", 3), [g["zones"] for g in conf.get("groups", [])]
     for g in (g for g in cfg["groups"] if g["kind"] != "total"):
         pk = {z: {"p": v["p"], "list": list(v["list"])} for z, v in snap["pickers"].get(g["id"], {}).items()}
         cot = {t["zone"]: t["flow"] / factor + t["dyn"] for t in snap["cot"].get(g["id"], {}).get("top", [])}

@@ -71,11 +71,25 @@ class MainWindow(QMainWindow):
         self.chrome_hidden = False
         self.swap = AutoSwapDialog(self, Job)
         gear = QPushButton("⚙")
-        gear.setFixedWidth(40)
+        gear.setFixedSize(34, 31)
+        gear.setStyleSheet("QPushButton{background:transparent;color:#7A8699;font-size:17px;padding:0;"
+                           "border:1px solid rgba(128,128,128,45);border-radius:8px;}"
+                           "QPushButton:hover{background:rgba(128,128,128,30);}")
         gear.clicked.connect(self.swap.open_dialog)
         for w in (self.swap.switch, gear):
             self.setting.swap_row.addWidget(w)
         self.setting.swap_row.addStretch()
+        # dòng chữ cố định góc phải, ngay dưới các nút thu nhỏ / phóng to / đóng của cửa sổ
+        top = QWidget()
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(0, 2, 10, 0)
+        tl.addStretch()
+        self.chrome_link = QLabel()
+        self.chrome_link.setCursor(Qt.PointingHandCursor)
+        self.chrome_link.linkActivated.connect(lambda _u: self.set_chrome(not self.chrome_hidden))
+        tl.addWidget(self.chrome_link)
+        self.setMenuWidget(top)
+        self._chrome_text()
 
         # Panel Assign (ẩn/hiện bên phải) — phần duy nhất ghi lên WMS
         self.assign = AssignPanel(self)
@@ -115,13 +129,17 @@ class MainWindow(QMainWindow):
         self.timer.start(1000)
         QTimer.singleShot(4000, lambda: updater.check(self))
 
+    def _chrome_text(self):
+        text = "Hiện Chrome" if self.chrome_hidden else "Ẩn Chrome"
+        self.chrome_link.setText(f'<a href="#" style="color:#3B82F6;font-weight:bold;text-decoration:underline">{text}</a>')
+
     def set_chrome(self, hide):
         try:
             self.session.request("WINDOW", "", hide, timeout=15)
         except Exception as e:  # noqa: BLE001
             return QMessageBox.warning(self, "Chrome", str(e))
         self.chrome_hidden = hide
-        self.swap.chrome.setText("Hiện Chrome" if hide else "Ẩn Chrome")
+        self._chrome_text()
 
     def toggle_assign(self):
         """Nút "Assign" ở tab Picker Manager: mở/thu panel."""

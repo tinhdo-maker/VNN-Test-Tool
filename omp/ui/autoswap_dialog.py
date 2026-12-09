@@ -1,8 +1,10 @@
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import autoswap, settings
+from .group_board import GroupBoard
+from .switch import Switch
 
 DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"]
 
@@ -24,10 +26,8 @@ class AutoSwapDialog(QDialog):
             return QVBoxLayout(w)
 
         # thanh gạt nằm ở tab Setting; không lưu nên mở app luôn tắt
-        self.switch = QSlider(Qt.Horizontal)
-        self.switch.setRange(0, 1)
-        self.switch.setFixedWidth(52)
-        self.switch.valueChanged.connect(self.toggled)
+        self.switch = Switch()
+        self.switch.toggled.connect(self.toggled)
 
         main = page("Chung")
         form = QFormLayout()
@@ -47,12 +47,10 @@ class AutoSwapDialog(QDialog):
         main.addLayout(form)
         self.dry = QCheckBox("Chỉ gợi ý (không ghi lên WMS)")
         self.dry.setChecked(True)
-        self.chrome = QPushButton("Ẩn Chrome")
-        self.chrome.clicked.connect(lambda: host.set_chrome(not host.chrome_hidden))
         self.status = QLabel("Đang tắt")
         self.status.setWordWrap(True)
         self.log = QPlainTextEdit(readOnly=True)
-        for w in (self.dry, self.chrome, self.status, self.log):
+        for w in (self.dry, self.status, self.log):
             main.addWidget(w)
 
         lay = page("Ca làm")
@@ -74,14 +72,9 @@ class AutoSwapDialog(QDialog):
         self.people.itemChanged.connect(lambda it: self.ticked("no_pickers", it))
         self.zones.itemChanged.connect(lambda it: self.ticked("no_zones", it))
 
-        lay = page("Nhóm ưu tiên")
-        lay.addWidget(QLabel("Mỗi dòng 1 nhóm, dòng trên ưu tiên hơn. Ví dụ: C1, C2"))
-        self.groups = QPlainTextEdit()
-        lay.addWidget(self.groups)
-        b = QPushButton("Lưu nhóm")
-        b.clicked.connect(lambda: self.patch(groups=[g for line in self.groups.toPlainText().upper().splitlines()
-                                                     if (g := [z.strip() for z in line.split(",") if z.strip()])]))
-        lay.addWidget(b)
+        self.board = GroupBoard()
+        self.board.save.connect(lambda g: self.patch(groups=g))
+        page("Nhóm ưu tiên").addWidget(self.board)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.beat)
@@ -143,7 +136,8 @@ class AutoSwapDialog(QDialog):
         h, o = self.h, self.opt()
         if self.whs != h.whs:
             self.whs, self.red, self.conf = h.whs, set(), {}
-        if not self.switch.value() or not h.whs or (self.job and self.job.isRunning()):
+            self.board.dirty = False
+        if not self.switch.isChecked() or not h.whs or (self.job and self.job.isRunning()):
             return
         if not o["url"] or not o["key"]:
             return self.status.setText("Nhập link Apps Script và mã bí mật trước")
@@ -156,16 +150,15 @@ class AutoSwapDialog(QDialog):
             self.max.setValue(self.conf.get("max", 3))
             for e, text in zip(self.shifts, self.conf.get("shifts", [])):
                 e.setText(text)
-            if not self.groups.document().isModified():
-                self.groups.setPlainText("\n".join(", ".join(g) for g in self.conf.get("groups", [])))
             self.fill()
-        if "status" in res and self.switch.value():
+        if "status" in res and self.switch.isChecked():
             self.status.setText(res["status"])
             self.red = res["red"]
             for line in res["lines"]:
                 self.log.appendPlainText(line)
 
     def fill(self):
+        self.board.load(self.h.cfg.get("catalog", {}).get("zones", []), self.conf.get("groups", []))
         snap = self.h.snap or {}
         names = {p["email"]: p["name"] for v in snap.get("pickers", {}).get("total", {}).values() for p in v["list"]}
         q = self.search.text().lower()
