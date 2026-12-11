@@ -1,4 +1,4 @@
-# Outbound Master Picking v0.4.0
+# Outbound Master Picking TEST v1.2.4
 
 Tab **Picker Manager** + **Setting** (chỉ đọc) + panel **Assign** bên phải (nút "Assign ▸") — **phần duy nhất ghi lên WMS**, port từ
 Assign Picker Pro v2.3.2 (bỏ Type Setting; "Wave" = nhóm trong Setting: Flow group + Dynamic group + Preferred 3PL).
@@ -46,6 +46,7 @@ Tab Setting → **Export cài đặt** (ra file .json) → gửi sang máy khác
 - Cài đặt (số người/lượt, ca làm, không swap, nhóm ưu tiên) lưu **trên máy**, theo kho: `%APPDATA%\OutboundMasterPickingTest\autoswap_conf_<kho>.json`.
   Không nằm trong Export/Import cài đặt — máy điều phối tự cài một lần.
 - Log: `%APPDATA%\OutboundMasterPickingTest\autoswap_logs\<kho>_<ngày>.csv` (mở bằng Excel). Nút "Mở log hôm nay" / "Mở thư mục log" trong cài đặt; có dòng tóm tắt số lượt + số picker trong ngày.
+- Chu kỳ Auto Swap chỉnh được trong cài đặt (mặc định 7.5 phút); khoảng chờ đầu giờ/đầu ca vẫn giữ 7.5 phút. Ca ngày thường mặc định 07:00, 13:00, 22:00. Tab Ca làm có lịch tháng để tô/bỏ ngày dùng 2 ca 06:00, 18:00; mặc định 5 ngày từ ngày đôi -1 đến +3 (ví dụ 11–15/12), ngày 16/12 trở lại lịch 3 ca. Mỗi tháng có thể chỉnh riêng và xem lại lịch đã tô. Mỗi lượt quét hợp lệ không có picker cần chuyển sẽ hiện dòng thời gian quét trong log và trạng thái.
 - Trước mỗi lần chuyển, app đọc lại zone/rule hiện tại của picker; nếu khác lúc tính toán thì bỏ qua lượt đó.
 - Máy bật Auto Swap tắt app/đóng Chrome thì Auto Swap dừng, không máy nào tự tiếp quản.
 

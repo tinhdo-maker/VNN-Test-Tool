@@ -1,3 +1,4 @@
+v1.2.4: Auto Swap chỉnh được chu kỳ quét (mặc định 7.5 phút; giữ nguyên khoảng chờ đầu giờ/ca); lịch tháng cho phép đánh dấu ngày 2 ca, mặc định ngày đôi -1 đến +3; báo rõ mỗi lượt quét không có picker cần swap.
 v1.2.3: Auto Swap chạy cục bộ trên 1 máy: bỏ Apps Script/Sheet; cảnh báo khi bật, nhãn trạng thái ở đầu app, log CSV theo ngày + kho (nút Mở log), cài đặt ca/không swap/nhóm ưu tiên lưu trên máy.
 v0.4.0
 - Phân picker theo "nhóm gần nhất": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.

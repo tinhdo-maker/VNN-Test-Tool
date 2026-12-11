@@ -3,30 +3,44 @@ Cài đặt (ca làm, không swap, nhóm ưu tiên...) và log lưu cục bộ t
 import csv
 import socket
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from . import api, assign, settings
 from .calc import compute_zones
 from .fetcher import Cache, run_refresh
 
-CYCLE_SEC = 450          # cân người mỗi 7.5 phút
+DEFAULT_INTERVAL_MIN = 7.5
+DEFAULT_SHIFTS = "07:00,13:00,22:00"
+DOUBLE_EDGE_SHIFTS = "06:00,18:00"
+MIN_INTERVAL_MIN = 0.5
+MAX_INTERVAL_MIN = 60
+CYCLE_SEC = round(DEFAULT_INTERVAL_MIN * 60)  # tương thích với các lời gọi cũ
+BLACKOUT_SEC = CYCLE_SEC  # cửa sổ chờ đầu giờ/đầu ca giữ nguyên 7.5 phút
 COOL_SEC = 30 * 60       # picker vừa bị chuyển thì 30 phút sau mới được chuyển tiếp
-DEFAULT_SHIFTS = "06:00,14:00,22:00"
 LOG_DIR = settings.APP_DIR / "autoswap_logs"
 LOG_HEAD = ["Giờ", "Picker", "Loại đơn", "Từ zone", "Sang zone", "Kết quả", "Máy"]
 
 
 # ---------- cài đặt cục bộ (theo kho) ----------
 def load_conf(whs):
-    conf = {"max": 3, "shifts": [DEFAULT_SHIFTS] * 7, "no_pickers": [], "no_zones": [], "groups": []}
+    conf = {"max": 3, "interval_min": DEFAULT_INTERVAL_MIN,
+            "normal_shifts": DEFAULT_SHIFTS, "double_edge_shifts": DOUBLE_EDGE_SHIFTS,
+            "two_shift_days": {}, "no_pickers": [], "no_zones": [], "groups": []}
     saved = settings.load_json(whs, "autoswap_conf", {})
     conf.update({k: v for k, v in saved.items() if k in conf})
-    conf["shifts"] = (list(conf["shifts"]) + [DEFAULT_SHIFTS] * 7)[:7]
+    if not isinstance(conf.get("two_shift_days"), dict):
+        conf["two_shift_days"] = {}
+    try:
+        conf["interval_min"] = min(MAX_INTERVAL_MIN, max(MIN_INTERVAL_MIN, float(conf["interval_min"])))
+    except (TypeError, ValueError):
+        conf["interval_min"] = DEFAULT_INTERVAL_MIN
+    # Alias chỉ để tương thích với các tích hợp cũ; lịch mới không đọc theo thứ.
+    conf["shifts"] = [conf["normal_shifts"]] * 7
     return conf
 
 
 def save_conf(whs, conf):
-    settings.save_json(whs, "autoswap_conf", conf)
+    settings.save_json(whs, "autoswap_conf", {k: v for k, v in conf.items() if k != "shifts"})
 
 
 # ---------- log cục bộ: CSV theo ngày + kho (mở bằng Excel được) ----------
@@ -60,14 +74,51 @@ def summary(whs, day=None):
     return len({r[1] for r in ok}), len(ok)
 
 
-def in_blackout(now, shifts):
-    """7.5 phút đầu ca, và 7.5 phút đầu mỗi giờ (danh sách picker lúc đó chưa đủ)."""
-    if now.minute * 60 + now.second < CYCLE_SEC:
+def default_two_shift_days(year, selected_month):
+    """Các ngày trong tháng thuộc cụm ngày đôi -1 đến +3, tính từ ngày/tháng trùng nhau."""
+    days = set()
+    for target_year in (year - 1, year, year + 1):
+        for candidate_month in range(1, 13):
+            try:
+                double_day = date(target_year, candidate_month, candidate_month)
+            except ValueError:
+                continue
+            for offset in range(-1, 4):
+                day = double_day + timedelta(days=offset)
+                if day.year == year and day.month == selected_month:
+                    days.add(day.isoformat())
+    return days
+
+
+def shifts_for_date(day, conf):
+    """Ngày được đánh dấu 2 ca dùng lịch đặc biệt; ngày còn lại dùng lịch thường."""
+    if isinstance(day, datetime):
+        day = day.date()
+    month_key = day.strftime("%Y-%m")
+    monthly = conf.get("two_shift_days", {})
+    selected = monthly.get(month_key) if month_key in monthly else default_two_shift_days(day.year, day.month)
+    is_two_shift_day = day.isoformat() in selected
+    return conf.get("double_edge_shifts", DOUBLE_EDGE_SHIFTS) if is_two_shift_day else conf.get("normal_shifts", DEFAULT_SHIFTS)
+
+
+def interval_seconds(conf):
+    try:
+        minutes = float(conf.get("interval_min", DEFAULT_INTERVAL_MIN))
+    except (TypeError, ValueError):
+        minutes = DEFAULT_INTERVAL_MIN
+    minutes = min(MAX_INTERVAL_MIN, max(MIN_INTERVAL_MIN, minutes))
+    return round(minutes * 60)
+
+
+def in_blackout(now, shifts, interval_sec=None):
+    """Bỏ qua 7.5 phút đầu mỗi giờ và đầu ca để dữ liệu picker kịp cập nhật."""
+    interval_sec = CYCLE_SEC if interval_sec is None else interval_sec
+    if now.minute * 60 + now.second < interval_sec:
         return True
     for t in filter(None, (x.strip() for x in shifts.split(","))):
         h, m = map(int, t.split(":"))
         start = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        if timedelta(0) <= now - start < timedelta(seconds=CYCLE_SEC):
+        if timedelta(0) <= now - start < timedelta(seconds=interval_sec):
             return True
     return False
 
@@ -157,9 +208,10 @@ def run_cycle(session, whs, cfg, opt, ops, prev_red, progress, conf, state):
     machine = f"{email}|{socket.gethostname()}"
     res = {"red": prev_red, "lines": []}
     now = datetime.now()
-    shifts = conf.get("shifts") or [DEFAULT_SHIFTS] * 7
-    wait = CYCLE_SEC - (time.time() - state.get("last_run", 0))
-    if in_blackout(now, shifts[now.weekday()]) or wait > 0:
+    cycle_sec = interval_seconds(conf)
+    shifts = shifts_for_date(now, conf)
+    wait = cycle_sec - (time.time() - state.get("last_run", 0))
+    if in_blackout(now, shifts, BLACKOUT_SEC) or wait > 0:
         return dict(res, status="Máy này đang chạy Auto Swap, chờ lượt cân kế tiếp")
     cache = Cache(ops)
     snap = run_refresh(session, whs, cfg, cache, progress)
@@ -184,4 +236,10 @@ def run_cycle(session, whs, cfg, opt, ops, prev_red, progress, conf, state):
             append_log(whs, m["picker"], m["group"]["name"], m["src"], m["dst"], result, machine)
             state["recent"][m["picker"]] = time.time()
     mode = "chỉ gợi ý" if opt["dry"] else "ghi lên WMS"
-    return dict(res, status=f"Máy này đang chạy Auto Swap ({mode}), vừa cân xong: {len(moves)} lượt")
+    if not moves:
+        report = f"Đã quét lúc {datetime.now():%H:%M}, không có picker cần swap"
+        res["lines"].append(report)
+        status = f"Máy này đang chạy Auto Swap ({mode}) — {report.lower()}"
+    else:
+        status = f"Máy này đang chạy Auto Swap ({mode}), vừa cân xong: {len(moves)} lượt"
+    return dict(res, status=status)

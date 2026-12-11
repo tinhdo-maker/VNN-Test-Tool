@@ -1,17 +1,15 @@
 import os
+from datetime import date, datetime
 
-from PySide6.QtCore import QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QDate, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCharFormat
+from PySide6.QtWidgets import (QCalendarWidget, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QPlainTextEdit, QPushButton, QSpinBox, QDoubleSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import autoswap, settings
 from .group_board import GroupBoard
 from .switch import Switch
-
-DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"]
-
 
 class AutoSwapDialog(QDialog):
     state_changed = Signal(str, str)      # (chữ, màu) cho nhãn cố định ở đầu app
@@ -43,9 +41,16 @@ class AutoSwapDialog(QDialog):
         self.max.setRange(1, 10)
         self.max.setValue(3)
         self.max.editingFinished.connect(lambda: self.patch(max=self.max.value()))
+        self.interval = QDoubleSpinBox()
+        self.interval.setRange(autoswap.MIN_INTERVAL_MIN, autoswap.MAX_INTERVAL_MIN)
+        self.interval.setDecimals(1)
+        self.interval.setSingleStep(0.5)
+        self.interval.setSuffix(" phút")
+        self.interval.editingFinished.connect(lambda: self.patch(interval_min=self.interval.value()))
         host.setting.email.editingFinished.connect(self.save_email)
         form.addRow("Email WMS", host.setting.email)
         form.addRow("Số người tối đa mỗi lượt", self.max)
+        form.addRow("Thời gian giữa các lượt cân", self.interval)
         main.addLayout(form)
         self.dry = QCheckBox("Chỉ gợi ý (không ghi lên WMS)")
         self.dry.setChecked(True)
@@ -67,12 +72,50 @@ class AutoSwapDialog(QDialog):
 
         lay = page("Ca làm")
         form = QFormLayout()
-        lay.addWidget(QLabel("Giờ vào ca, cách nhau bằng dấu phẩy (2-3 ca/ngày)"))
-        self.shifts = [QLineEdit(autoswap.DEFAULT_SHIFTS) for _ in DAYS]
-        for d, e in zip(DAYS, self.shifts):
-            form.addRow(d, e)
-            e.editingFinished.connect(lambda: self.patch(shifts=[x.text() for x in self.shifts]))
+        info = QLabel(
+            "Ngày đôi được tự nhận theo ngày/tháng trùng nhau (1/1 đến 12/12). "
+            "Mặc định cụm ngày đôi -1 đến +3 (5 ngày) dùng 2 ca. Chọn tháng rồi bấm ngày để bật/tắt 2 ca; ngày tô vàng sẽ dùng lịch 2 ca bên dưới."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        self.normal_shifts = QLineEdit(autoswap.DEFAULT_SHIFTS)
+        self.edge_shifts = QLineEdit(autoswap.DOUBLE_EDGE_SHIFTS)
+        form.addRow("Ngày thường (giờ vào ca)", self.normal_shifts)
+        form.addRow("Ngày 2 ca (giờ vào ca)", self.edge_shifts)
+        self.normal_shifts.editingFinished.connect(
+            lambda: self.patch(normal_shifts=self.normal_shifts.text().strip()))
+        self.edge_shifts.editingFinished.connect(
+            lambda: self.patch(double_edge_shifts=self.edge_shifts.text().strip()))
         lay.addLayout(form)
+        month_row = QHBoxLayout()
+        self.month = QComboBox()
+        for month in range(1, 13):
+            self.month.addItem(f"Tháng {month}", month)
+        self.year = QSpinBox()
+        self.year.setRange(2000, 2100)
+        self.year.setValue(datetime.now().year)
+        month_row.addWidget(QLabel("Lịch tháng"))
+        month_row.addWidget(self.month)
+        month_row.addWidget(self.year)
+        month_row.addStretch()
+        lay.addLayout(month_row)
+        self.calendar = QCalendarWidget()
+        self.calendar.setGridVisible(True)
+        self.calendar.setFirstDayOfWeek(Qt.Monday)
+        self.calendar.setCurrentPage(self.year.value(), self.month.currentData())
+        self.calendar.clicked.connect(self.toggle_two_shift_day)
+        self.calendar.currentPageChanged.connect(self.calendar_page_changed)
+        self.month.currentIndexChanged.connect(self.jump_to_selected_month)
+        self.year.valueChanged.connect(self.jump_to_selected_month)
+        lay.addWidget(self.calendar)
+        self.month_summary = QLabel()
+        self.month_summary.setWordWrap(True)
+        self.reset_month = QPushButton("Đặt lại tháng này theo lịch ngày đôi mặc định")
+        self.reset_month.clicked.connect(self.reset_month_schedule)
+        lay.addWidget(self.month_summary)
+        lay.addWidget(self.reset_month)
+        self._formatted_dates = []
+        self.refresh_calendar()
         lay.addStretch()
 
         lay = page("Không swap")
@@ -109,8 +152,10 @@ class AutoSwapDialog(QDialog):
         self.conf = autoswap.load_conf(self.whs)
         self.board.dirty = False
         self.max.setValue(self.conf["max"])
-        for e, text in zip(self.shifts, self.conf["shifts"]):
-            e.setText(text)
+        self.interval.setValue(self.conf["interval_min"])
+        self.normal_shifts.setText(self.conf["normal_shifts"])
+        self.edge_shifts.setText(self.conf["double_edge_shifts"])
+        self.refresh_calendar()
         self.show_log()
 
     def open_dialog(self):
@@ -131,7 +176,9 @@ class AutoSwapDialog(QDialog):
         if not self.whs:
             return self.status.setText("Chưa lưu được: đăng nhập WMS và chọn kho trước")
         self.save_email()
-        kw = {"max": self.max.value(), "shifts": [e.text() for e in self.shifts]}
+        kw = {"max": self.max.value(), "interval_min": self.interval.value(),
+              "normal_shifts": self.normal_shifts.text().strip(),
+              "double_edge_shifts": self.edge_shifts.text().strip()}
         if self.board.dirty:
             kw["groups"] = self.board.data()
             self.board.dirty = False
@@ -142,6 +189,80 @@ class AutoSwapDialog(QDialog):
         self.h.cfg["user_email"] = self.h.setting.email.text().strip()
         if self.h.whs:
             settings.save(self.h.whs, self.h.cfg)
+
+    # ---------- lịch ngày có 2 ca ----------
+    def selected_month(self):
+        return self.year.value(), int(self.month.currentData())
+
+    def month_dates(self):
+        year, month = self.selected_month()
+        key = f"{year:04d}-{month:02d}"
+        saved = self.conf.get("two_shift_days", {})
+        dates = saved.get(key) if key in saved else autoswap.default_two_shift_days(year, month)
+        return key, set(dates)
+
+    def jump_to_selected_month(self, *_):
+        self.calendar.setCurrentPage(*self.selected_month())
+
+    def calendar_page_changed(self, year, month):
+        self.year.blockSignals(True)
+        self.year.setValue(year)
+        self.year.blockSignals(False)
+        self.month.blockSignals(True)
+        self.month.setCurrentIndex(month - 1)
+        self.month.blockSignals(False)
+        self.refresh_calendar()
+
+    def refresh_calendar(self):
+        if not hasattr(self, "calendar"):
+            return
+        for qdate in self._formatted_dates:
+            self.calendar.setDateTextFormat(qdate, QTextCharFormat())
+        self._formatted_dates.clear()
+        key, selected = self.month_dates()
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor("#FFE08A"))
+        fmt.setForeground(QColor("#603D00"))
+        fmt.setFontWeight(QFont.Bold)
+        for text in selected:
+            try:
+                d = date.fromisoformat(text)
+            except (TypeError, ValueError):
+                continue
+            if d.year == self.year.value() and d.month == int(self.month.currentData()):
+                qdate = QDate(d.year, d.month, d.day)
+                self.calendar.setDateTextFormat(qdate, fmt)
+                self._formatted_dates.append(qdate)
+        days = sorted(date.fromisoformat(x).day for x in selected if self.valid_selected_day(x))
+        dates_text = ", ".join(str(d) for d in days) if days else "không có ngày nào"
+        self.month_summary.setText(f"Đang tô vàng các ngày 2 ca trong {key}: {dates_text}. Bấm vào ngày để bật/tắt 2 ca.")
+
+    @staticmethod
+    def valid_selected_day(text):
+        try:
+            date.fromisoformat(text)
+            return True
+        except (TypeError, ValueError):
+            return False
+
+    def toggle_two_shift_day(self, qdate):
+        key, selected = self.month_dates()
+        picked = date(qdate.year(), qdate.month(), qdate.day()).isoformat()
+        if picked in selected:
+            selected.remove(picked)
+        else:
+            selected.add(picked)
+        monthly = dict(self.conf.get("two_shift_days", {}))
+        monthly[key] = sorted(selected)
+        self.patch(two_shift_days=monthly)
+        self.refresh_calendar()
+
+    def reset_month_schedule(self):
+        key, _selected = self.month_dates()
+        monthly = dict(self.conf.get("two_shift_days", {}))
+        monthly.pop(key, None)
+        self.patch(two_shift_days=monthly)
+        self.refresh_calendar()
 
     def ticked(self, field, it):
         cur = set(self.conf.get(field, []))
