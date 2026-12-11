@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
-  "download_url": "https://github.com/tinhdo-maker/VNN-Test-Tool/releases/download/v1.2.2/OutboundMasterPicking.exe",
-  "sha256": "81c54d612685b30aec7a5f27a9792aefc16cbcf1903955754132f73e05e81059",
-  "changelog": "v0.4.0\n- Phân picker theo \"nhóm gần nhất\": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.\n- Nút \"Picker lệch rule (N)\": liệt kê picker gán lệch so với config nhóm, rule thừa (thuộc nhóm nào) và rule thiếu; bấm email để copy.\n- Setting: thêm Export / Import cài đặt (file .json) để đồng bộ nhiều máy; giữ nguyên email đăng nhập + giao diện của máy nhận.\n\nv0.3.0\n- Picker chỉ tính vào nhóm của mình; zone No Picker nền trắng + chữ đỏ; sửa ô tick ở giao diện light;\n  tab Assign đổi format giống Assign Picker Pro; bấm email để copy; thêm icon app."
+  "version": "1.2.3",
+  "download_url": "https://github.com/tinhdo-maker/VNN-Test-Tool/releases/download/v1.2.3/OutboundMasterPicking.exe",
+  "sha256": "59aa829133e36f1eeadde27427712c6b96f74af39b043195a84406762cc15b6c",
+  "changelog": "v1.2.3: Auto Swap chạy cục bộ trên 1 máy: bỏ Apps Script/Sheet; cảnh báo khi bật, nhãn trạng thái ở đầu app, log CSV theo ngày + kho (nút Mở log), cài đặt ca/không swap/nhóm ưu tiên lưu trên máy.\nv0.4.0\n- Phân picker theo \"nhóm gần nhất\": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.\n- Nút \"Picker lệch rule (N)\": liệt kê picker gán lệch so với config nhóm, rule thừa (thuộc nhóm nào) và rule thiếu; bấm email để copy.\n- Setting: thêm Export / Import cài đặt (file .json) để đồng bộ nhiều máy; giữ nguyên email đăng nhập + giao diện của máy nhận.\n\nv0.3.0\n- Picker chỉ tính vào nhóm của mình; zone No Picker nền trắng + chữ đỏ; sửa ô tick ở giao diện light;\n  tab Assign đổi format giống Assign Picker Pro; bấm email để copy; thêm icon app."
 }
