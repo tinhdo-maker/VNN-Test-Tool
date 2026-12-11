@@ -1,3 +1,4 @@
+v1.2.3: Auto Swap chạy cục bộ trên 1 máy: bỏ Apps Script/Sheet; cảnh báo khi bật, nhãn trạng thái ở đầu app, log CSV theo ngày + kho (nút Mở log), cài đặt ca/không swap/nhóm ưu tiên lưu trên máy.
 v0.4.0
 - Phân picker theo "nhóm gần nhất": nhóm nào chiếm >50% rule (Flow Pick + Dynamic Wave) của picker thì tính vào nhóm đó.
 - Nút "Picker lệch rule (N)": liệt kê picker gán lệch so với config nhóm, rule thừa (thuộc nhóm nào) và rule thiếu; bấm email để copy.

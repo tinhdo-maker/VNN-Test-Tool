@@ -1,24 +1,63 @@
-"""Auto Swap Picker: điều phối qua Google Apps Script, lập kế hoạch, gán như tab Assign."""
-import json
+"""Auto Swap Picker: chạy trên 1 máy duy nhất do người dùng tự bật (không dùng Apps Script/Sheet).
+Cài đặt (ca làm, không swap, nhóm ưu tiên...) và log lưu cục bộ theo kho; chỉ máy nào bật công tắc mới ghi lên WMS."""
+import csv
 import socket
-import urllib.request
+import time
 from datetime import datetime, timedelta
 
-from . import api, assign
+from . import api, assign, settings
 from .calc import compute_zones
 from .fetcher import Cache, run_refresh
 
 CYCLE_SEC = 450          # cân người mỗi 7.5 phút
+COOL_SEC = 30 * 60       # picker vừa bị chuyển thì 30 phút sau mới được chuyển tiếp
+DEFAULT_SHIFTS = "06:00,14:00,22:00"
+LOG_DIR = settings.APP_DIR / "autoswap_logs"
+LOG_HEAD = ["Giờ", "Picker", "Loại đơn", "Từ zone", "Sang zone", "Kết quả", "Máy"]
 
 
-def call(url, key, action, whs, email, **extra):
-    body = dict(extra, key=key, action=action, whs=whs, email=email, id=f"{email}|{socket.gethostname()}")
-    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "text/plain"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        res = json.loads(r.read().decode())
-    if res.get("error"):
-        raise RuntimeError(res["error"])
-    return res
+# ---------- cài đặt cục bộ (theo kho) ----------
+def load_conf(whs):
+    conf = {"max": 3, "shifts": [DEFAULT_SHIFTS] * 7, "no_pickers": [], "no_zones": [], "groups": []}
+    saved = settings.load_json(whs, "autoswap_conf", {})
+    conf.update({k: v for k, v in saved.items() if k in conf})
+    conf["shifts"] = (list(conf["shifts"]) + [DEFAULT_SHIFTS] * 7)[:7]
+    return conf
+
+
+def save_conf(whs, conf):
+    settings.save_json(whs, "autoswap_conf", conf)
+
+
+# ---------- log cục bộ: CSV theo ngày + kho (mở bằng Excel được) ----------
+def log_path(whs, day=None):
+    return LOG_DIR / f"{whs}_{(day or datetime.now()):%Y-%m-%d}.csv"
+
+
+def append_log(whs, picker, group, src, dst, result, machine, now=None):
+    now = now or datetime.now()
+    path = log_path(whs, now)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    with open(path, "a", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(LOG_HEAD)
+        w.writerow([f"{now:%H:%M:%S}", picker, group, src, dst, result, machine])
+
+
+def read_log(whs, day=None):
+    try:
+        with open(log_path(whs, day), newline="", encoding="utf-8-sig") as f:
+            return list(csv.reader(f))[1:]
+    except OSError:
+        return []
+
+
+def summary(whs, day=None):
+    """(số picker, số lượt) đã chuyển thành công trong ngày."""
+    ok = [r for r in read_log(whs, day) if len(r) >= 6 and r[5] == "OK"]
+    return len({r[1] for r in ok}), len(ok)
 
 
 def in_blackout(now, shifts):
@@ -112,30 +151,29 @@ def do_move(session, whs, cfg, cache, m):
     return "Lỗi: " + ("; ".join(errors)[:200] or "WMS chưa đổi zone")
 
 
-def run_cycle(session, whs, cfg, opt, ops, prev_red, progress):
-    """1 nhịp (gọi mỗi phút để giữ quyền điều phối). Trả dict cho giao diện."""
+def run_cycle(session, whs, cfg, opt, ops, prev_red, progress, conf, state):
+    """1 nhịp (gọi mỗi phút). state = {'last_run': ts, 'recent': {email: ts}} giữ trong RAM của máy này."""
     email = cfg.get("user_email") or session.user_email
-    srv = lambda action, **kw: call(opt["url"], opt["key"], action, whs, email, **kw)
-    st = srv("lease")
-    res = {"conf": st["conf"], "red": prev_red, "lines": []}
-    if not st["leader"]:
-        return dict(res, status=f"{st['holder']} đang điều phối", red=set())
-    wait = CYCLE_SEC - st["since_run"]
-    shifts = st["conf"].get("shifts") or ["06:00,14:00,22:00"] * 7
-    if in_blackout(datetime.now(), shifts[datetime.now().weekday()]) or wait > 0:
-        return dict(res, status=f"Máy này đang điều phối ({email}), chờ lượt cân kế tiếp")
+    machine = f"{email}|{socket.gethostname()}"
+    res = {"red": prev_red, "lines": []}
+    now = datetime.now()
+    shifts = conf.get("shifts") or [DEFAULT_SHIFTS] * 7
+    wait = CYCLE_SEC - (time.time() - state.get("last_run", 0))
+    if in_blackout(now, shifts[now.weekday()]) or wait > 0:
+        return dict(res, status="Máy này đang chạy Auto Swap, chờ lượt cân kế tiếp")
     cache = Cache(ops)
     snap = run_refresh(session, whs, cfg, cache, progress)
     if any(w.startswith(("Flow ", "Dynamics ", "Picker")) and ":" in w for w in snap["warnings"]):
         return dict(res, status="Dữ liệu lấy thiếu, bỏ qua lượt này")
-    st = srv("run")
-    moves, res["red"] = plan(snap, cfg, st["conf"], st["recent"], prev_red)
+    state["last_run"] = time.time()
+    state["recent"] = {k: v for k, v in state.get("recent", {}).items() if time.time() - v < COOL_SEC}
+    moves, res["red"] = plan(snap, cfg, conf, list(state["recent"]), prev_red)
     for m in moves:
         text = f"{datetime.now():%H:%M} {m['picker']} [{m['group']['name']}] {m['src']} → {m['dst']}"
         if opt["dry"]:
             res["lines"].append("Gợi ý: " + text)
             continue
-        if not srv("lease")["leader"] or session.whs != whs:
+        if session.whs != whs:
             break
         try:
             result = do_move(session, whs, cfg, cache, m)
@@ -143,5 +181,7 @@ def run_cycle(session, whs, cfg, opt, ops, prev_red, progress):
             result = f"Lỗi: {e}"
         res["lines"].append(f"{text}: {result}")
         if not result.startswith("Bỏ qua"):
-            srv("log", picker=m["picker"], group=m["group"]["name"], src=m["src"], dst=m["dst"], result=result)
-    return dict(res, status=f"Máy này đang điều phối ({email}), vừa cân xong: {len(moves)} lượt")
+            append_log(whs, m["picker"], m["group"]["name"], m["src"], m["dst"], result, machine)
+            state["recent"][m["picker"]] = time.time()
+    mode = "chỉ gợi ý" if opt["dry"] else "ghi lên WMS"
+    return dict(res, status=f"Máy này đang chạy Auto Swap ({mode}), vừa cân xong: {len(moves)} lượt")

@@ -1,6 +1,10 @@
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+import os
+
+from PySide6.QtCore import QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import autoswap, settings
 from .group_board import GroupBoard
@@ -10,13 +14,15 @@ DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ
 
 
 class AutoSwapDialog(QDialog):
+    state_changed = Signal(str, str)      # (chữ, màu) cho nhãn cố định ở đầu app
+
     def __init__(self, host, job_cls):
         super().__init__(host)
         self.setWindowTitle("Cài đặt Auto Swap")
-        self.resize(560, 620)
+        self.resize(560, 640)
         self.h, self.Job, self.job = host, job_cls, None
-        self.conf, self.red, self.pending, self.whs = {}, set(), [], None
-        saved = settings.load_json("all", "autoswap", {})
+        self.conf, self.red, self.whs = autoswap.load_conf(None), set(), None
+        self.state = {"last_run": 0, "recent": {}}      # chỉ trong RAM của máy này
         tabs = QTabWidget()
         root = QVBoxLayout(self)
         root.addWidget(tabs)
@@ -31,33 +37,38 @@ class AutoSwapDialog(QDialog):
         self.switch.toggled.connect(self.toggled)
 
         main = page("Chung")
+        main.addWidget(QLabel("Auto Swap chạy trên 1 máy duy nhất cho mỗi kho — chỉ bật ở máy đó, các máy khác để tắt."))
         form = QFormLayout()
-        self.url, self.key = QLineEdit(saved.get("url", "")), QLineEdit(saved.get("key", ""))
-        self.key.setEchoMode(QLineEdit.Password)
-        for e in (self.url, self.key):
-            e.editingFinished.connect(self.save_local)
         self.max = QSpinBox()
         self.max.setRange(1, 10)
         self.max.setValue(3)
         self.max.editingFinished.connect(lambda: self.patch(max=self.max.value()))
         host.setting.email.editingFinished.connect(self.save_email)
-        form.addRow("Link Apps Script", self.url)
-        form.addRow("Mã bí mật", self.key)
         form.addRow("Email WMS", host.setting.email)
         form.addRow("Số người tối đa mỗi lượt", self.max)
         main.addLayout(form)
         self.dry = QCheckBox("Chỉ gợi ý (không ghi lên WMS)")
         self.dry.setChecked(True)
+        self.dry.toggled.connect(lambda _c: self.emit_state())
         self.status = QLabel("Đang tắt")
         self.status.setWordWrap(True)
+        self.summary = QLabel()
         self.log = QPlainTextEdit(readOnly=True)
-        for w in (self.dry, self.status, self.log):
+        row = QHBoxLayout()
+        b1, b2 = QPushButton("Mở log hôm nay"), QPushButton("Mở thư mục log")
+        b1.clicked.connect(self.open_today)
+        b2.clicked.connect(self.open_folder)
+        row.addWidget(b1)
+        row.addWidget(b2)
+        for w in (self.dry, self.status, self.summary):
             main.addWidget(w)
+        main.addLayout(row)
+        main.addWidget(self.log)
 
         lay = page("Ca làm")
         form = QFormLayout()
         lay.addWidget(QLabel("Giờ vào ca, cách nhau bằng dấu phẩy (2-3 ca/ngày)"))
-        self.shifts = [QLineEdit("06:00,14:00,22:00") for _ in DAYS]
+        self.shifts = [QLineEdit(autoswap.DEFAULT_SHIFTS) for _ in DAYS]
         for d, e in zip(DAYS, self.shifts):
             form.addRow(d, e)
             e.editingFinished.connect(lambda: self.patch(shifts=[x.text() for x in self.shifts]))
@@ -87,97 +98,134 @@ class AutoSwapDialog(QDialog):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.beat)
         self.timer.start(60000)
+        self.emit_state()
+
+    # ---------- cài đặt cục bộ theo kho ----------
+    def sync_whs(self):
+        if self.whs == self.h.whs:
+            return
+        self.whs, self.red = self.h.whs, set()
+        self.state = {"last_run": 0, "recent": {}}
+        self.conf = autoswap.load_conf(self.whs)
+        self.board.dirty = False
+        self.max.setValue(self.conf["max"])
+        for e, text in zip(self.shifts, self.conf["shifts"]):
+            e.setText(text)
+        self.show_log()
 
     def open_dialog(self):
+        self.sync_whs()
         self.fill()
-        self.send("state")
+        self.show_log()
         self.show()
         self.raise_()
 
-    def opt(self):
-        return {"url": self.url.text().strip(), "key": self.key.text().strip(), "dry": self.dry.isChecked()}
+    def patch(self, **kw):
+        self.sync_whs()
+        self.conf.update(kw)
+        if self.whs:
+            autoswap.save_conf(self.whs, self.conf)
 
     def save_all(self):
-        o = self.opt()
-        if not o["url"] or not o["key"] or not self.h.whs:
-            return self.status.setText("Chưa lưu được: nhập link Apps Script, mã bí mật và đăng nhập WMS trước")
-        self.save_local()
+        self.sync_whs()
+        if not self.whs:
+            return self.status.setText("Chưa lưu được: đăng nhập WMS và chọn kho trước")
         self.save_email()
         kw = {"max": self.max.value(), "shifts": [e.text() for e in self.shifts]}
         if self.board.dirty:
             kw["groups"] = self.board.data()
+            self.board.dirty = False
         self.patch(**kw)
         self.accept()
-
-    def save_local(self):
-        settings.save_json("all", "autoswap", {"url": self.url.text().strip(), "key": self.key.text().strip()})
 
     def save_email(self):
         self.h.cfg["user_email"] = self.h.setting.email.text().strip()
         if self.h.whs:
             settings.save(self.h.whs, self.h.cfg)
 
-    def patch(self, **kw):
-        self.send("conf", patch=kw)
-
     def ticked(self, field, it):
-        self.send("toggle", field=field, value=it.data(Qt.UserRole), on=it.checkState() == Qt.Checked)
+        cur = set(self.conf.get(field, []))
+        (cur.add if it.checkState() == Qt.Checked else cur.discard)(it.data(Qt.UserRole))
+        self.patch(**{field: sorted(cur)})
 
+    # ---------- bật / tắt ----------
     def toggled(self, on):
         self.red = set()
         if on:
+            self.sync_whs()
+            ask = QMessageBox.question(
+                self, "Bật Auto Swap",
+                f"Chỉ bật Auto Swap trên 1 máy cho kho {self.h.whs or '?'}.\nCác máy khác trong kho này đã tắt chưa?\n"
+                + ("Chế độ hiện tại: chỉ gợi ý (không ghi lên WMS)." if self.dry.isChecked()
+                   else "Chế độ hiện tại: GHI LÊN WMS (đổi zone picker thật)."))
+            if ask != QMessageBox.Yes:
+                self.switch.blockSignals(True)
+                self.switch.setChecked(False)
+                self.switch.blockSignals(False)
+                self.emit_state()
+                return
+            self.emit_state()
             return self.beat()
         self.status.setText("Đang tắt")
-        self.send("release")
+        self.emit_state()
 
-    def send(self, action, **kw):
-        self.pending.append((action, kw))
-        self.flush()
+    def emit_state(self):
+        if not self.switch.isChecked():
+            self.state_changed.emit("Auto Swap: TẮT", "#8E8E93")
+        elif self.dry.isChecked():
+            self.state_changed.emit("Auto Swap: BẬT — chỉ gợi ý (không ghi WMS)", "#E08A00")
+        else:
+            self.state_changed.emit("Auto Swap: BẬT — máy này đang ghi lên WMS", "#1B8E3E")
 
-    def flush(self):
-        o, whs = self.opt(), self.h.whs
-        if not self.pending or (self.job and self.job.isRunning()):
-            return
-        if not o["url"] or not o["key"] or not whs:
-            self.pending.clear()
-            return self.status.setText("Chưa lưu được: nhập link Apps Script, mã bí mật và đăng nhập WMS trước")
-        action, kw = self.pending.pop(0)
-        email = self.h.cfg.get("user_email") or self.h.session.user_email
-        self.start(lambda _p: autoswap.call(o["url"], o["key"], action, whs, email, **kw))
-
-    def start(self, fn):
-        self.job = self.Job(fn)
-        self.job.done.connect(self.on_done)
-        self.job.failed.connect(lambda m: self.status.setText(f"Lỗi, không swap: {m}"))
-        self.job.finished.connect(self.flush)
-        self.job.start()
-
+    # ---------- chạy ----------
     def beat(self):
-        h, o = self.h, self.opt()
-        if self.whs != h.whs:
-            self.whs, self.red, self.conf = h.whs, set(), {}
-            self.board.dirty = False
+        h = self.h
+        self.sync_whs()
         if not self.switch.isChecked() or not h.whs or (self.job and self.job.isRunning()):
             return
-        if not o["url"] or not o["key"]:
-            return self.status.setText("Nhập link Apps Script và mã bí mật trước")
-        whs, cfg, red = h.whs, h.cfg, self.red
-        self.start(lambda p: autoswap.run_cycle(h.session, whs, cfg, o, h.cache.ops, red, p))
+        o = {"dry": self.dry.isChecked()}
+        whs, cfg, red, conf, st = h.whs, h.cfg, self.red, self.conf, self.state
+        self.job = self.Job(lambda p: autoswap.run_cycle(h.session, whs, cfg, o, h.cache.ops, red, p, conf, st))
+        self.job.done.connect(self.on_done)
+        self.job.failed.connect(lambda m: self.status.setText(f"Lỗi, không swap: {m}"))
+        self.job.start()
 
     def on_done(self, res):   # không đặt tên 'done': trùng QDialog.done làm nút X bị lỗi
-        if "conf" in res and not self.pending:
-            self.conf = res["conf"]
-            self.max.setValue(self.conf.get("max", 3))
-            for e, text in zip(self.shifts, self.conf.get("shifts", [])):
-                e.setText(text)
-            self.fill()
-        if "status" in res and self.switch.isChecked():
+        if self.switch.isChecked():
             self.status.setText(res["status"])
             self.red = res["red"]
             for line in res["lines"]:
                 self.log.appendPlainText(line)
+            self.update_summary()
 
+    # ---------- log cục bộ ----------
+    def update_summary(self):
+        if self.whs:
+            n, k = autoswap.summary(self.whs)
+            self.summary.setText(f"Hôm nay (kho {self.whs}): {k} lượt chuyển thành công · {n} picker")
+
+    def show_log(self):
+        self.log.clear()
+        if not self.whs:
+            return
+        for r in autoswap.read_log(self.whs)[-200:]:
+            if len(r) >= 6:
+                self.log.appendPlainText(f"{r[0]} {r[1]} [{r[2]}] {r[3]} → {r[4]}: {r[5]}")
+        self.update_summary()
+
+    def open_today(self):
+        path = autoswap.log_path(self.whs) if self.whs else None
+        if not path or not path.exists():
+            return self.status.setText("Hôm nay chưa có log (chưa có lượt chuyển nào được ghi)")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def open_folder(self):
+        autoswap.LOG_DIR.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(autoswap.LOG_DIR)))
+
+    # ---------- danh sách không swap ----------
     def fill(self):
+        self.sync_whs()
         self.board.load(self.h.cfg.get("catalog", {}).get("zones", []), self.conf.get("groups", []))
         snap = self.h.snap or {}
         names = {p["email"]: p["name"] for v in snap.get("pickers", {}).get("total", {}).values() for p in v["list"]}

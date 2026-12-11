@@ -84,6 +84,12 @@ class MainWindow(QMainWindow):
         tl = QHBoxLayout(top)
         tl.setContentsMargins(0, 2, 10, 0)
         tl.addStretch()
+        self.swap_state = QLabel()                      # nhãn trạng thái Auto Swap, nhìn là biết máy nào đang ghi WMS
+        tl.insertWidget(0, self.swap_state)
+        self.swap.state_changed.connect(
+            lambda text, color: (self.swap_state.setText(text),
+                                 self.swap_state.setStyleSheet(f"color:{color};font-weight:bold;")))
+        self.swap.emit_state()
         self.chrome_link = QLabel()
         self.chrome_link.setCursor(Qt.PointingHandCursor)
         self.chrome_link.linkActivated.connect(lambda _u: self.set_chrome(not self.chrome_hidden))

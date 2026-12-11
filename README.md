@@ -39,8 +39,19 @@ Tab Setting → Sync danh sách rule (tự chạy lần đầu) → mỗi nhóm 
 ## Đồng bộ nhiều máy
 Tab Setting → **Export cài đặt** (ra file .json) → gửi sang máy khác → **Import cài đặt**. File gồm nhóm, rule, COT, ngưỡng, hệ số, Rule ID, danh sách rule/zone đã Sync; KHÔNG gồm email đăng nhập, email operator, giao diện light/dark (mỗi máy giữ riêng). Import ghi đè cài đặt của kho đang mở (cảnh báo nếu file từ kho khác).
 
+## Auto Swap (chạy cục bộ, không cần Google Sheet)
+- Tab Setting → công tắc **Auto Swap** + nút ⚙ (mở cài đặt). Mở app luôn ở trạng thái TẮT.
+- **Chỉ bật trên 1 máy cho mỗi kho** (bạn tự điều khiển); mỗi lần gạt bật có hộp xác nhận. Nhãn ở đầu app cho biết trạng thái:
+  TẮT / BẬT — chỉ gợi ý / BẬT — máy này đang ghi lên WMS.
+- Cài đặt (số người/lượt, ca làm, không swap, nhóm ưu tiên) lưu **trên máy**, theo kho: `%APPDATA%\OutboundMasterPickingTest\autoswap_conf_<kho>.json`.
+  Không nằm trong Export/Import cài đặt — máy điều phối tự cài một lần.
+- Log: `%APPDATA%\OutboundMasterPickingTest\autoswap_logs\<kho>_<ngày>.csv` (mở bằng Excel). Nút "Mở log hôm nay" / "Mở thư mục log" trong cài đặt; có dòng tóm tắt số lượt + số picker trong ngày.
+- Trước mỗi lần chuyển, app đọc lại zone/rule hiện tại của picker; nếu khác lúc tính toán thì bỏ qua lượt đó.
+- Máy bật Auto Swap tắt app/đóng Chrome thì Auto Swap dừng, không máy nào tự tiếp quản.
+
 ## Icon
 `python scripts/make_icon.py` vẽ lại `assets/icon.ico` + `icon.png` (cần Pillow). Build .exe đã gắn icon (`--icon`) và đóng gói thư mục `assets`.
 
 ## Test
     python tests/test_core.py
+    python tests/test_autoswap.py
