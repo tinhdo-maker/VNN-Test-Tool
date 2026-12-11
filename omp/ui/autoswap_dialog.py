@@ -1,5 +1,5 @@
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import autoswap, settings
@@ -18,7 +18,8 @@ class AutoSwapDialog(QDialog):
         self.conf, self.red, self.pending, self.whs = {}, set(), [], None
         saved = settings.load_json("all", "autoswap", {})
         tabs = QTabWidget()
-        QVBoxLayout(self).addWidget(tabs)
+        root = QVBoxLayout(self)
+        root.addWidget(tabs)
 
         def page(title):
             w = QWidget()
@@ -76,6 +77,13 @@ class AutoSwapDialog(QDialog):
         self.board.save.connect(lambda g: self.patch(groups=g))
         page("Nhóm ưu tiên").addWidget(self.board)
 
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("OK")
+        bb.button(QDialogButtonBox.Cancel).setText("Đóng")
+        bb.accepted.connect(self.save_all)
+        bb.rejected.connect(self.reject)
+        root.addWidget(bb)
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.beat)
         self.timer.start(60000)
@@ -88,6 +96,18 @@ class AutoSwapDialog(QDialog):
 
     def opt(self):
         return {"url": self.url.text().strip(), "key": self.key.text().strip(), "dry": self.dry.isChecked()}
+
+    def save_all(self):
+        o = self.opt()
+        if not o["url"] or not o["key"] or not self.h.whs:
+            return self.status.setText("Chưa lưu được: nhập link Apps Script, mã bí mật và đăng nhập WMS trước")
+        self.save_local()
+        self.save_email()
+        kw = {"max": self.max.value(), "shifts": [e.text() for e in self.shifts]}
+        if self.board.dirty:
+            kw["groups"] = self.board.data()
+        self.patch(**kw)
+        self.accept()
 
     def save_local(self):
         settings.save_json("all", "autoswap", {"url": self.url.text().strip(), "key": self.key.text().strip()})
@@ -127,7 +147,7 @@ class AutoSwapDialog(QDialog):
 
     def start(self, fn):
         self.job = self.Job(fn)
-        self.job.done.connect(self.done)
+        self.job.done.connect(self.on_done)
         self.job.failed.connect(lambda m: self.status.setText(f"Lỗi, không swap: {m}"))
         self.job.finished.connect(self.flush)
         self.job.start()
@@ -144,7 +164,7 @@ class AutoSwapDialog(QDialog):
         whs, cfg, red = h.whs, h.cfg, self.red
         self.start(lambda p: autoswap.run_cycle(h.session, whs, cfg, o, h.cache.ops, red, p))
 
-    def done(self, res):
+    def on_done(self, res):   # không đặt tên 'done': trùng QDialog.done làm nút X bị lỗi
         if "conf" in res and not self.pending:
             self.conf = res["conf"]
             self.max.setValue(self.conf.get("max", 3))
