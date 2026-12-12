@@ -8,9 +8,11 @@ from datetime import date, datetime, timedelta
 from . import api, assign, settings
 from .calc import compute_zones
 from .fetcher import Cache, run_refresh
+from .session import RateLimited
 
 DEFAULT_INTERVAL_MIN = 7.5
-DEFAULT_SHIFTS = "07:00,13:00,22:00"
+LEGACY_DEFAULT_SHIFTS = "07:00,13:00,22:00"
+DEFAULT_SHIFTS = "06:00,18:00"
 DOUBLE_EDGE_SHIFTS = "06:00,18:00"
 MIN_INTERVAL_MIN = 0.5
 MAX_INTERVAL_MIN = 60
@@ -18,7 +20,7 @@ CYCLE_SEC = round(DEFAULT_INTERVAL_MIN * 60)  # tương thích với các lời 
 BLACKOUT_SEC = CYCLE_SEC  # cửa sổ chờ đầu giờ/đầu ca giữ nguyên 7.5 phút
 COOL_SEC = 30 * 60       # picker vừa bị chuyển thì 30 phút sau mới được chuyển tiếp
 LOG_DIR = settings.APP_DIR / "autoswap_logs"
-LOG_HEAD = ["Giờ", "Picker", "Loại đơn", "Từ zone", "Sang zone", "Kết quả", "Máy"]
+LOG_HEAD = ["Ngày giờ", "Picker", "Loại đơn", "Từ zone", "Sang zone", "Kết quả", "Máy"]
 
 
 # ---------- cài đặt cục bộ (theo kho) ----------
@@ -28,6 +30,9 @@ def load_conf(whs):
             "two_shift_days": {}, "no_pickers": [], "no_zones": [], "groups": []}
     saved = settings.load_json(whs, "autoswap_conf", {})
     conf.update({k: v for k, v in saved.items() if k in conf})
+    # Nâng lịch mặc định cũ (3 ca) lên lịch 2 ca 06:00/18:00 theo yêu cầu mới.
+    if saved.get("normal_shifts") == LEGACY_DEFAULT_SHIFTS:
+        conf["normal_shifts"] = DEFAULT_SHIFTS
     if not isinstance(conf.get("two_shift_days"), dict):
         conf["two_shift_days"] = {}
     try:
@@ -57,15 +62,31 @@ def append_log(whs, picker, group, src, dst, result, machine, now=None):
         w = csv.writer(f)
         if new:
             w.writerow(LOG_HEAD)
-        w.writerow([f"{now:%H:%M:%S}", picker, group, src, dst, result, machine])
+        w.writerow([f"{now:%Y-%m-%d %H:%M:%S}", picker, group, src, dst, result, machine])
 
 
-def read_log(whs, day=None):
+def append_cycle_log(whs, result, machine, now=None):
+    """Ghi một lần tính toán/đọc lỗi vào cùng log CSV với các lần chuyển picker."""
+    append_log(whs, "", "", "", "", result, machine, now)
+
+
+def machine_name(cfg, session):
+    email = cfg.get("user_email") or session.user_email
+    return f"{email}|{socket.gethostname()}"
+
+
+def read_all_log(whs, day=None):
     try:
         with open(log_path(whs, day), newline="", encoding="utf-8-sig") as f:
             return list(csv.reader(f))[1:]
     except OSError:
         return []
+
+
+def read_log(whs, day=None):
+    """Các lượt xử lý thật; loại dòng tóm tắt và gợi ý để summary không đếm chúng."""
+    return [r for r in read_all_log(whs, day)
+            if len(r) >= 6 and r[1] and not str(r[5]).startswith("Gợi ý")]
 
 
 def summary(whs, day=None):
@@ -195,51 +216,115 @@ def do_move(session, whs, cfg, cache, m):
            "wave": {"name": g["name"], "dyn_ids": g["dyn_groups"], "flow_ids": g["flow_groups"], "channels": g["channels"]},
            "clusters": cfg["catalog"].get("clusters", {}), "rule_id": cfg["picker_skill_rule_id"],
            "operator_email": cfg.get("operator_email") or session.user_email}
-    ctx = assign.Ctx(lambda lvl, text: errors.append(text) if lvl in ("err", "warn") else None, lambda *_: None)
+    # Với picker ngoài WHS base, Assign Pro hỏi Wave Type rồi mới gán Flow Pick.
+    # Auto Swap không thể mở hộp thoại từ worker thread, nên giữ loại đang có;
+    # nếu WMS không trả loại hiện tại thì dùng mặc định 4 loại như hộp thoại Assign Pro.
+    wave_types = cur.get("wave_types") or [value for _name, value in assign.WAVE_TYPES]
+    ask = lambda kind, _prefill: wave_types if kind == "wave_types" else None
+    ctx = assign.Ctx(lambda lvl, text: errors.append(text) if lvl == "err" else None, ask)
     assign.run_assign(session, req, ctx)
-    if api.picker_skill(session, uid)["zones"] == [m["dst"]]:
+    if api.picker_skill(session, uid)["zones"] == [m["dst"]] and not errors:
         return "OK"
     return "Lỗi: " + ("; ".join(errors)[:200] or "WMS chưa đổi zone")
 
 
 def run_cycle(session, whs, cfg, opt, ops, prev_red, progress, conf, state):
     """1 nhịp (gọi mỗi phút). state = {'last_run': ts, 'recent': {email: ts}} giữ trong RAM của máy này."""
-    email = cfg.get("user_email") or session.user_email
-    machine = f"{email}|{socket.gethostname()}"
-    res = {"red": prev_red, "lines": []}
+    machine = machine_name(cfg, session)
+    res = {"red": prev_red, "lines": [], "tracking": [], "whs": whs}
     now = datetime.now()
+    if state.get("halted"):
+        return dict(res, status="Auto Swap đã dừng sau khi WMS trả HTTP 403/429")
     cycle_sec = interval_seconds(conf)
     shifts = shifts_for_date(now, conf)
     wait = cycle_sec - (time.time() - state.get("last_run", 0))
     if in_blackout(now, shifts, BLACKOUT_SEC) or wait > 0:
         return dict(res, status="Máy này đang chạy Auto Swap, chờ lượt cân kế tiếp")
     cache = Cache(ops)
-    snap = run_refresh(session, whs, cfg, cache, progress)
+    try:
+        snap = run_refresh(session, whs, cfg, cache, progress)
+    except RateLimited as e:
+        state["last_run"] = time.time()
+        now = datetime.now()
+        report = f"{now:%Y-%m-%d %H:%M} — WMS trả HTTP 403/429; đã dừng Auto Swap, không gọi lại: {e}"
+        append_cycle_log(whs, report, machine, now)
+        res["tracking"].append(report)
+        res["halted"] = state["halted"] = True
+        return dict(res, status="Auto Swap đã dừng sau HTTP 403/429")
+    except Exception:
+        state["last_run"] = time.time()
+        raise
     if any(w.startswith(("Flow ", "Dynamics ", "Picker")) and ":" in w for w in snap["warnings"]):
+        state["last_run"] = time.time()
+        now = datetime.now()
+        details = " · ".join(snap["warnings"])
+        report = f"{now:%Y-%m-%d %H:%M} — dữ liệu lấy thiếu, bỏ qua lượt tính: {details}"
+        append_cycle_log(whs, report, machine, now)
+        res["tracking"].append(report)
         return dict(res, status="Dữ liệu lấy thiếu, bỏ qua lượt này")
     state["last_run"] = time.time()
     state["recent"] = {k: v for k, v in state.get("recent", {}).items() if time.time() - v < COOL_SEC}
     moves, res["red"] = plan(snap, cfg, conf, list(state["recent"]), prev_red)
-    for m in moves:
-        text = f"{datetime.now():%H:%M} {m['picker']} [{m['group']['name']}] {m['src']} → {m['dst']}"
+    calculated_at = datetime.now()
+    if not moves:
+        report = f"{calculated_at:%Y-%m-%d %H:%M} — không có picker cần chuyển"
+    elif opt["dry"]:
+        report = f"{calculated_at:%Y-%m-%d %H:%M} — có {len(moves)} picker được đề xuất; không ghi lên WMS"
+    else:
+        report = f"{calculated_at:%Y-%m-%d %H:%M} — có {len(moves)} picker cần chuyển"
+    append_cycle_log(whs, report, machine, calculated_at)
+    res["tracking"].append(report)
+    succeeded = skipped = failed = 0
+    for index, m in enumerate(moves):
+        text = f"{calculated_at:%H:%M} {m['picker']} [{m['group']['name']}] {m['src']} → {m['dst']}"
         if opt["dry"]:
             res["lines"].append("Gợi ý: " + text)
+            append_log(whs, m["picker"], m["group"]["name"], m["src"], m["dst"],
+                       "Gợi ý (chỉ gợi ý, không ghi lên WMS)", machine, calculated_at)
             continue
-        if session.whs != whs:
-            break
-        try:
-            result = do_move(session, whs, cfg, cache, m)
-        except Exception as e:  # noqa: BLE001
-            result = f"Lỗi: {e}"
-        res["lines"].append(f"{text}: {result}")
+        changed_whs = session.whs != whs
+        if changed_whs:
+            result = "Bỏ qua: đã đổi kho"
+        else:
+            try:
+                result = do_move(session, whs, cfg, cache, m)
+            except RateLimited as e:
+                result = f"Lỗi: HTTP 403/429 — đã dừng, không gọi lại ({e})"
+            except Exception as e:  # noqa: BLE001
+                result = f"Lỗi: {e}"
+        if not changed_whs:
+            res["lines"].append(f"{text}: {result}")
+        append_log(whs, m["picker"], m["group"]["name"], m["src"], m["dst"], result, machine)
+        if result == "OK":
+            succeeded += 1
+        elif result.startswith("Bỏ qua"):
+            skipped += 1
+        else:
+            failed += 1
         if not result.startswith("Bỏ qua"):
-            append_log(whs, m["picker"], m["group"]["name"], m["src"], m["dst"], result, machine)
             state["recent"][m["picker"]] = time.time()
+        if "HTTP 403/429" in result:
+            halted_at = datetime.now()
+            res["halted"] = state["halted"] = True
+            for pending in moves[index + 1:]:
+                skipped_result = "Bỏ qua: Auto Swap đã dừng sau HTTP 403/429"
+                append_log(whs, pending["picker"], pending["group"]["name"], pending["src"],
+                           pending["dst"], skipped_result, machine, halted_at)
+                res["lines"].append(
+                    f"{halted_at:%H:%M} {pending['picker']} [{pending['group']['name']}] "
+                    f"{pending['src']} → {pending['dst']}: {skipped_result}"
+                )
+                skipped += 1
+            break
     mode = "chỉ gợi ý" if opt["dry"] else "ghi lên WMS"
     if not moves:
-        report = f"Đã quét lúc {datetime.now():%H:%M}, không có picker cần swap"
-        res["lines"].append(report)
-        status = f"Máy này đang chạy Auto Swap ({mode}) — {report.lower()}"
+        status = f"Máy này đang chạy Auto Swap ({mode}) — {report}"
+    elif opt["dry"]:
+        status = f"Máy này đang chạy Auto Swap ({mode}), có {len(moves)} gợi ý"
+    elif res.get("halted"):
+        status = (f"Auto Swap đã dừng sau HTTP 403/429 — "
+                  f"{succeeded} thành công · {skipped} bỏ qua · {failed} lỗi")
     else:
-        status = f"Máy này đang chạy Auto Swap ({mode}), vừa cân xong: {len(moves)} lượt"
+        status = (f"Máy này đang chạy Auto Swap ({mode}) — kết quả: "
+                  f"{succeeded} thành công · {skipped} bỏ qua · {failed} lỗi")
     return dict(res, status=status)

@@ -111,8 +111,7 @@ def ops_id(s, email):
 
 
 def picker_skill(s, uid):
-    """Picker Skill của 1 picker: zone được gán + Flow Pick group + Dynamic Wave group đang đi pick.
-    -> {"zones": [...], "flow": [group_id str], "dyn": [group_id str]}"""
+    """Picker Skill của 1 picker: zone, Flow/Dynamic groups và Wave Type hiện tại."""
     d = s.request("POST", f"{APPS}/process/outbound/pickerskill/search_picker_skill",
                   {"user_id_email": str(uid), "pageno": 1, "count": PAGE})
     rows = d.get("list") or []
@@ -123,12 +122,19 @@ def picker_skill(s, uid):
     if not zones:
         zones = [z.strip() for z in str(row.get("zones") or "").split(",") if z.strip()]
     flow = [str(x) for x in row.get("setting_group_id_list") or [] if x not in (None, "", 0)]
+    wave_types = []
+    for value in row.get("flow_pick_mode_list") or []:
+        try:
+            wave_types.append(int(value))
+        except (TypeError, ValueError):
+            continue
     dyn_rows = row.get("dynamic_wave_group_list") or row.get("dynamic_wave_order_group_list") or []
     dyn = [str(g.get("group_id")) for g in dyn_rows if isinstance(g, dict) and g.get("group_id")]
     # nếu WMS có trả kèm tên group trong Picker Skill thì giữ lại để hiện tên cho group không có trong danh sách Sync
     names = {str(g.get("group_id")): str(n) for g in dyn_rows if isinstance(g, dict) and g.get("group_id")
              for n in [g.get("group_name") or g.get("dynamic_wave_group_name") or g.get("name")] if n}
-    return {"zones": sorted(set(zones)), "flow": sorted(set(flow)), "dyn": sorted(set(dyn)), "dyn_names": names}
+    return {"zones": sorted(set(zones)), "flow": sorted(set(flow)), "dyn": sorted(set(dyn)),
+            "dyn_names": names, "wave_types": sorted(set(wave_types))}
 
 
 def picker_zones(s, uid):

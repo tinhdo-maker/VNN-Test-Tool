@@ -73,8 +73,9 @@ class AutoSwapDialog(QDialog):
         lay = page("Ca làm")
         form = QFormLayout()
         info = QLabel(
-            "Ngày đôi được tự nhận theo ngày/tháng trùng nhau (1/1 đến 12/12). "
-            "Mặc định cụm ngày đôi -1 đến +3 (5 ngày) dùng 2 ca. Chọn tháng rồi bấm ngày để bật/tắt 2 ca; ngày tô vàng sẽ dùng lịch 2 ca bên dưới."
+            "Mặc định mỗi ngày có 2 đợt cân bắt đầu lúc 06:00 và 18:00. "
+            "Có thể chỉnh riêng giờ ngày thường và đánh dấu ngày dùng lịch 2 ca khác bên dưới. "
+            "App bỏ qua 7 phút 30 giây đầu sau mỗi giờ bắt đầu để WMS cập nhật dữ liệu."
         )
         info.setWordWrap(True)
         lay.addWidget(info)
@@ -285,6 +286,8 @@ class AutoSwapDialog(QDialog):
                 self.switch.blockSignals(False)
                 self.emit_state()
                 return
+            self.state["halted"] = False
+            self.state["last_run"] = 0
             self.emit_state()
             return self.beat()
         self.status.setText("Đang tắt")
@@ -308,16 +311,32 @@ class AutoSwapDialog(QDialog):
         whs, cfg, red, conf, st = h.whs, h.cfg, self.red, self.conf, self.state
         self.job = self.Job(lambda p: autoswap.run_cycle(h.session, whs, cfg, o, h.cache.ops, red, p, conf, st))
         self.job.done.connect(self.on_done)
-        self.job.failed.connect(lambda m: self.status.setText(f"Lỗi, không swap: {m}"))
+        machine = autoswap.machine_name(cfg, h.session)
+        self.job.failed.connect(lambda m, w=whs, machine=machine: self.on_failed(w, machine, m))
         self.job.start()
 
     def on_done(self, res):   # không đặt tên 'done': trùng QDialog.done làm nút X bị lỗi
-        if self.switch.isChecked():
-            self.status.setText(res["status"])
+        if self.whs == res.get("whs"):
             self.red = res["red"]
-            for line in res["lines"]:
+            for line in [*res.get("tracking", []), *res["lines"]]:
                 self.log.appendPlainText(line)
             self.update_summary()
+            if res.get("halted") and self.switch.isChecked():
+                self.switch.setChecked(False)
+            if self.switch.isChecked():
+                self.status.setText(res["status"])
+            elif res.get("halted"):
+                self.status.setText(res["status"])
+
+    def on_failed(self, whs, machine, message):
+        now = datetime.now()
+        line = f"{now:%Y-%m-%d %H:%M} — lỗi khi tính toán Auto Swap: {message}"
+        autoswap.append_cycle_log(whs, line, machine, now)
+        if self.whs == whs:
+            self.log.appendPlainText(line)
+            self.update_summary()
+        if self.switch.isChecked():
+            self.status.setText(f"Lỗi, không swap: {message}")
 
     # ---------- log cục bộ ----------
     def update_summary(self):
@@ -329,9 +348,12 @@ class AutoSwapDialog(QDialog):
         self.log.clear()
         if not self.whs:
             return
-        for r in autoswap.read_log(self.whs)[-200:]:
+        for r in autoswap.read_all_log(self.whs)[-200:]:
             if len(r) >= 6:
-                self.log.appendPlainText(f"{r[0]} {r[1]} [{r[2]}] {r[3]} → {r[4]}: {r[5]}")
+                if not r[1]:
+                    self.log.appendPlainText(f"{r[0]} — {r[5]}")
+                else:
+                    self.log.appendPlainText(f"{r[0]} {r[1]} [{r[2]}] {r[3]} → {r[4]}: {r[5]}")
         self.update_summary()
 
     def open_today(self):

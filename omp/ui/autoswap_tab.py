@@ -90,7 +90,7 @@ class AutoSwapTab(QWidget):
         if "status" in res and self.on.isChecked():
             self.status.setText(res["status"])
             self.red = res["red"]
-            for line in res["lines"]:
+            for line in [*res.get("tracking", []), *res["lines"]]:
                 self.log.appendPlainText(line)
 
     def show_pickers(self, snap):

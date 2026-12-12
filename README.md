@@ -1,4 +1,4 @@
-# Outbound Master Picking TEST v1.2.4
+# Outbound Master Picking TEST v1.2.5
 
 Tab **Picker Manager** + **Setting** (chỉ đọc) + panel **Assign** bên phải (nút "Assign ▸") — **phần duy nhất ghi lên WMS**, port từ
 Assign Picker Pro v2.3.2 (bỏ Type Setting; "Wave" = nhóm trong Setting: Flow group + Dynamic group + Preferred 3PL).
@@ -45,8 +45,10 @@ Tab Setting → **Export cài đặt** (ra file .json) → gửi sang máy khác
   TẮT / BẬT — chỉ gợi ý / BẬT — máy này đang ghi lên WMS.
 - Cài đặt (số người/lượt, ca làm, không swap, nhóm ưu tiên) lưu **trên máy**, theo kho: `%APPDATA%\OutboundMasterPickingTest\autoswap_conf_<kho>.json`.
   Không nằm trong Export/Import cài đặt — máy điều phối tự cài một lần.
-- Log: `%APPDATA%\OutboundMasterPickingTest\autoswap_logs\<kho>_<ngày>.csv` (mở bằng Excel). Nút "Mở log hôm nay" / "Mở thư mục log" trong cài đặt; có dòng tóm tắt số lượt + số picker trong ngày.
-- Chu kỳ Auto Swap chỉnh được trong cài đặt (mặc định 7.5 phút); khoảng chờ đầu giờ/đầu ca vẫn giữ 7.5 phút. Ca ngày thường mặc định 07:00, 13:00, 22:00. Tab Ca làm có lịch tháng để tô/bỏ ngày dùng 2 ca 06:00, 18:00; mặc định 5 ngày từ ngày đôi -1 đến +3 (ví dụ 11–15/12), ngày 16/12 trở lại lịch 3 ca. Mỗi tháng có thể chỉnh riêng và xem lại lịch đã tô. Mỗi lượt quét hợp lệ không có picker cần chuyển sẽ hiện dòng thời gian quét trong log và trạng thái.
+- Log: `%APPDATA%\OutboundMasterPickingTest\autoswap_logs\<kho>_<ngày>.csv` (mở bằng Excel). Log lưu cả mọi lần tính toán (kể cả không có picker cần chuyển), gợi ý, lượt bỏ qua và lỗi; mỗi dòng có ngày giờ đầy đủ. Nút "Mở log hôm nay" / "Mở thư mục log" trong cài đặt; có dòng tóm tắt số lượt + số picker trong ngày.
+- Chu kỳ Auto Swap chỉnh được trong cài đặt (mặc định 7.5 phút); app bỏ qua 7 phút 30 giây đầu mỗi giờ bắt đầu ca để WMS cập nhật. Mặc định mỗi ngày có 2 đợt lúc 06:00 và 18:00; lịch tháng vẫn cho phép chỉnh riêng ngày dùng lịch 2 ca khác.
+- Picker ngoài WHS base được gán theo Flow Pick, giữ Wave Type hiện tại của picker; nếu WMS không trả Wave Type thì dùng mặc định đủ 4 loại như Assign Picker Pro.
+- Nếu WMS trả HTTP 403/429, app ghi log và dừng Auto Swap để không tiếp tục gửi request.
 - Trước mỗi lần chuyển, app đọc lại zone/rule hiện tại của picker; nếu khác lúc tính toán thì bỏ qua lượt đó.
 - Máy bật Auto Swap tắt app/đóng Chrome thì Auto Swap dừng, không máy nào tự tiếp quản.
 
